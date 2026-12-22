@@ -1,7 +1,7 @@
 {
   "name": "wexample/symfony-signature",
   "description": "Electronic signature of an envelope — documents of the media library and data, sealed by their fingerprint — by accounts or outside signers, chained, timestamped (RFC 3161) and verifiable",
-  "version": "2.0.14",
+  "version": "2.0.15",
   "type": "library",
   "license": "MIT",
   "autoload": {
@@ -34,7 +34,7 @@
     "wexample/symfony-mail": ">=5.0.0",
     "wexample/symfony-media": ">=9.0.0",
     "wexample/symfony-notification": ">=2.2.0",
-    "wexample/symfony-activity": ">=5.0.0"
+    "wexample/symfony-activity": ">=6.0.0"
   },
   "require-dev": {
     "phpunit/phpunit": "^13",
