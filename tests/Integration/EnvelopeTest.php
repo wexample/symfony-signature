@@ -88,6 +88,47 @@ class EnvelopeTest extends AbstractSignatureTestCase
         $this->assertRefused(SignatureRefusal::DUPLICATE_SIGNER, fn () => $this->envelopes()->addSigner($envelope, 'ADA@example.com', 'Ada again'));
     }
 
+    public function testNoPositionIsGivenTwiceAfterARemovalInADraft(): void
+    {
+        $envelopes = $this->envelopes();
+        $envelope = $envelopes->create('Contract 15');
+        $ada = $envelopes->addSigner($envelope, 'ada@example.com', 'Ada');
+        $bob = $envelopes->addSigner($envelope, 'bob@example.com', 'Bob');
+        $cleo = $envelopes->addSigner($envelope, 'cleo@example.com', 'Cleo');
+        $first = $envelopes->addDocument($envelope, $this->media('First.', 'first.txt'));
+        $second = $envelopes->addDocument($envelope, $this->media('Second.', 'second.txt'));
+
+        $envelopes->removeSigner($bob);
+        $dan = $envelopes->addSigner($envelope, 'dan@example.com', 'Dan');
+        $envelopes->removeDocument($first);
+        $third = $envelopes->addDocument($envelope, $this->media('Third.', 'third.txt'));
+
+        // Those behind the one removed moved up, the new one comes last.
+        $this->assertSame([1, 2, 3], [$ada->getPosition(), $cleo->getPosition(), $dan->getPosition()]);
+        $this->assertSame([1, 2], [$second->getPosition(), $third->getPosition()]);
+
+        // In a draft still holding a gap from an older removal, the new one
+        // comes last all the same.
+        $dan->setPosition(7);
+        $this->assertSame(8, $envelopes->addSigner($envelope, 'eve@example.com', 'Eve')->getPosition());
+    }
+
+    public function testADraftIsSealedRightAfterADocumentWasRemoved(): void
+    {
+        $envelopes = $this->envelopes();
+        $envelope = $envelopes->create('Contract 16');
+        $first = $envelopes->addDocument($envelope, $this->media('First.', 'first.txt'));
+        $second = $envelopes->addDocument($envelope, $this->media('Second.', 'second.txt'));
+        $envelopes->addSigner($envelope, 'ada@example.com', 'Ada');
+
+        $envelopes->removeDocument($first);
+        $envelopes->seal($envelope);
+
+        $this->assertSame(hash('sha256', 'Second.'), $second->getSha256());
+        $this->assertSame([hash('sha256', 'Second.')], array_column($envelope->getManifest()['documents'], 'sha256'));
+        $this->assertTrue(self::getContainer()->get(EnvelopeVerifier::class)->verify($envelope)->isValid());
+    }
+
     public function testInOrderEachSignerWaitsForTheOneBefore(): void
     {
         [$envelope] = $this->sealedEnvelope(ordered: true);
@@ -131,6 +172,42 @@ class EnvelopeTest extends AbstractSignatureTestCase
 
         $verification = self::getContainer()->get(EnvelopeVerifier::class)->verify($envelope);
         $this->assertSame([1 => false, 2 => true], $verification->signatures);
+        $this->assertFalse($verification->isValid());
+    }
+
+    public function testAFileReplacedWithItsHashRewrittenBreaksTheVerification(): void
+    {
+        [$envelope] = $this->sealedEnvelope();
+        [$ada, $client] = $envelope->getSigners()->toArray();
+        $this->envelopes()->sign($ada);
+        $this->envelopes()->sign($client);
+
+        // The file replaced, and the hash kept beside it rewritten to match, in
+        // the database: the manifest still tells which file was sealed.
+        $document = $envelope->getDocuments()->first();
+        file_put_contents(self::getContainer()->get(MediaStorage::class)->getPath($document->getMedia()), 'The contract, version 2.');
+        $this->entityManager->getConnection()->executeStatement(
+            'UPDATE signature_envelope_document SET sha256 = ?',
+            [hash('sha256', 'The contract, version 2.')]
+        );
+        $this->entityManager->clear();
+        $envelope = $this->entityManager->find($envelope::class, $envelope->getId());
+
+        $verification = self::getContainer()->get(EnvelopeVerifier::class)->verify($envelope);
+        $this->assertSame([1 => false], $verification->documents);
+        $this->assertFalse($verification->isValid());
+    }
+
+    public function testADocumentTakenOutAfterTheSealBreaksTheVerification(): void
+    {
+        [$envelope] = $this->sealedEnvelope();
+
+        $this->entityManager->getConnection()->executeStatement('DELETE FROM signature_envelope_document');
+        $this->entityManager->clear();
+        $envelope = $this->entityManager->find($envelope::class, $envelope->getId());
+
+        $verification = self::getContainer()->get(EnvelopeVerifier::class)->verify($envelope);
+        $this->assertSame([1 => false], $verification->documents);
         $this->assertFalse($verification->isValid());
     }
 
@@ -188,6 +265,26 @@ class EnvelopeTest extends AbstractSignatureTestCase
 
         $this->assertSame(1, $this->envelopes()->expireDue());
         $this->assertSame(EnvelopeStatus::EXPIRED, $envelope->getStatus());
+    }
+
+    public function testAnEnvelopePastItsExpiryIsNotSignedBeforeTheTaskClosesIt(): void
+    {
+        [$envelope] = $this->sealedEnvelope();
+        [$ada, $client] = $envelope->getSigners()->toArray();
+        $envelope->setExpiresAt(new DateTimeImmutable('-1 minute'));
+        $this->entityManager->flush();
+
+        // The scheduled task has not run yet: the envelope still reads pending.
+        $this->assertSame(EnvelopeStatus::PENDING, $envelope->getStatus());
+        $this->assertRefused(SignatureRefusal::NOT_PENDING, fn () => $this->envelopes()->sign($ada));
+        $this->assertRefused(SignatureRefusal::NOT_PENDING, fn () => $this->envelopes()->decline($client, 'Too late.'));
+        $this->assertSame(EnvelopeSignerStatus::PENDING, $ada->getStatus());
+        $this->assertSame(EnvelopeSignerStatus::PENDING, $client->getStatus());
+
+        // One whose expiry is still ahead is signed as before.
+        $envelope->setExpiresAt(new DateTimeImmutable('+1 day'));
+        $this->envelopes()->sign($ada);
+        $this->assertSame(EnvelopeSignerStatus::SIGNED, $ada->getStatus());
     }
 
     public function testAnAccountKeepsItsSignature(): void

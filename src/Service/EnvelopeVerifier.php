@@ -34,14 +34,31 @@ class EnvelopeVerifier
             return new EnvelopeVerification(false, false, [], [], [], false);
         }
 
+        // What each document was sealed as is told by the manifest, which the
+        // fingerprint covers: the hash kept on its row can be rewritten along
+        // with the file.
+        $sealed = [];
+
+        foreach ($manifest['documents'] ?? [] as $entry) {
+            $sealed[$entry['position']][] = $entry['sha256'];
+        }
+
         $documents = [];
 
         foreach ($envelope->getDocuments() as $document) {
+            $position = $document->getPosition();
+
             try {
-                $documents[$document->getPosition()] = $this->manifests->hashMedia($document->getMedia()) === $document->getSha256();
+                $hash = $this->manifests->hashMedia($document->getMedia());
+                $documents[$position] = $hash === $document->getSha256() && in_array($hash, $sealed[$position] ?? [], true);
             } catch (Throwable) {
-                $documents[$document->getPosition()] = false;
+                $documents[$position] = false;
             }
+        }
+
+        // A document sealed that the envelope no longer holds.
+        foreach (array_keys(array_diff_key($sealed, $documents)) as $position) {
+            $documents[$position] = false;
         }
 
         $signed = array_filter(

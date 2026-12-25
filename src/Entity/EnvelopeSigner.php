@@ -88,6 +88,16 @@ class EnvelopeSigner extends AbstractEntity implements MailRecipientInterface
         return $this->position;
     }
 
+    /**
+     * Moved up in a draft, once a signer before this one was removed.
+     */
+    public function setPosition(int $position): static
+    {
+        $this->position = $position;
+
+        return $this;
+    }
+
     public function getEmail(): ?string
     {
         return $this->email;

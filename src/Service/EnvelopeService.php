@@ -74,7 +74,7 @@ class EnvelopeService
     {
         $this->assertDraft($envelope);
 
-        $document = new EnvelopeDocument($envelope, $media, $envelope->getDocuments()->count() + 1);
+        $document = new EnvelopeDocument($envelope, $media, $this->nextPosition($envelope->getDocuments()));
         $envelope->addDocument($document);
         $this->entityManager->flush();
 
@@ -98,7 +98,7 @@ class EnvelopeService
             }
         }
 
-        $signer = new EnvelopeSigner($envelope, $envelope->getSigners()->count() + 1, $email, $name);
+        $signer = new EnvelopeSigner($envelope, $this->nextPosition($envelope->getSigners()), $email, $name);
         // Added by its address alone: its account, where the application
         // knows one.
         $account ??= $this->accounts?->findAccount($email);
@@ -121,6 +121,7 @@ class EnvelopeService
         $envelope = $signer->getEnvelope();
         $this->assertDraft($envelope);
         $envelope->removeSigner($signer);
+        $this->renumber($envelope->getSigners());
         $this->entityManager->flush();
     }
 
@@ -132,6 +133,7 @@ class EnvelopeService
         $envelope = $document->getEnvelope();
         $this->assertDraft($envelope);
         $envelope->removeDocument($document);
+        $this->renumber($envelope->getDocuments());
         $this->entityManager->flush();
     }
 
@@ -152,7 +154,9 @@ class EnvelopeService
 
         $manifest = $this->manifests->build($envelope);
 
-        foreach ($envelope->getDocuments() as $index => $document) {
+        // The manifest lists the documents in their order, from zero: not by the
+        // keys of the collection, where a removal leaves a hole.
+        foreach (array_values($envelope->getDocuments()->toArray()) as $index => $document) {
             $document->setSha256($manifest['documents'][$index]['sha256']);
         }
 
@@ -344,6 +348,14 @@ class EnvelopeService
             throw new SignatureException(SignatureRefusal::NOT_PENDING);
         }
 
+        // Past its expiry an envelope waits for nobody, even while the
+        // scheduled task has not closed it yet.
+        $expiresAt = $signer->getEnvelope()->getExpiresAt();
+
+        if ($expiresAt !== null && $expiresAt <= new DateTimeImmutable()) {
+            throw new SignatureException(SignatureRefusal::NOT_PENDING);
+        }
+
         if ($signer->getStatus() !== EnvelopeSignerStatus::PENDING) {
             throw new SignatureException(SignatureRefusal::ALREADY_DONE);
         }
@@ -360,6 +372,39 @@ class EnvelopeService
     {
         if ($envelope->getStatus() !== EnvelopeStatus::DRAFT) {
             throw new SignatureException(SignatureRefusal::NOT_A_DRAFT);
+        }
+    }
+
+    /**
+     * One after the highest position taken, not one more than how many there
+     * are: a draft may hold a gap — something removed from it before removals
+     * numbered the others again — and counting would give a position twice.
+     *
+     * @param iterable<EnvelopeDocument|EnvelopeSigner> $items
+     */
+    private function nextPosition(iterable $items): int
+    {
+        $highest = 0;
+
+        foreach ($items as $item) {
+            $highest = max($highest, $item->getPosition());
+        }
+
+        return $highest + 1;
+    }
+
+    /**
+     * After a removal, those left follow one another again — 1, 2, 3 — in the
+     * order they were in.
+     *
+     * @param iterable<EnvelopeDocument|EnvelopeSigner> $items
+     */
+    private function renumber(iterable $items): void
+    {
+        $position = 0;
+
+        foreach ($items as $item) {
+            $item->setPosition(++$position);
         }
     }
 

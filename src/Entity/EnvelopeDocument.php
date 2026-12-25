@@ -49,6 +49,16 @@ class EnvelopeDocument extends AbstractEntity
         return $this->position;
     }
 
+    /**
+     * Moved up in a draft, once a document before this one was removed.
+     */
+    public function setPosition(int $position): static
+    {
+        $this->position = $position;
+
+        return $this;
+    }
+
     public function getSha256(): ?string
     {
         return $this->sha256;
