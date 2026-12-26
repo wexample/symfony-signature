@@ -1,6 +1,6 @@
 # symfony-signature
 
-Version: 3.0.0
+Version: 3.0.1
 
 Electronic signature of an envelope — documents of the media library and data, sealed by their fingerprint — by accounts or outside signers, chained, timestamped (RFC 3161) and verifiable
 
